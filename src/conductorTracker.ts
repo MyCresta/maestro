@@ -13,6 +13,11 @@ export class ConductorTracker {
   private stream: MediaStream | null = null;
   private loading = false;
   private lastVideoTime = -1;
+  private lastInferMs = 0;
+  private hasNewVideoFrame = false;
+  private vfcHandle: number | null = null;
+  private slowFaceGpuFrames = 0;
+  private slowPoseGpuFrames = 0;
   private lastTs = 0;
   private frameParity = 0;
   private faceErrors = 0;
@@ -127,7 +132,8 @@ export class ConductorTracker {
         minTrackingConfidence: 0.30,
       });
     };
-    if (forceCpu) {
+    const isFirefox = /firefox/i.test(navigator.userAgent);
+    if (forceCpu || isFirefox) {
       this.faceLandmarker = await build('CPU');
     } else {
       try {
@@ -137,6 +143,7 @@ export class ConductorTracker {
       }
     }
     this.faceErrors = 0;
+    this.slowFaceGpuFrames = 0;
   }
 
   private async loadPoseModel(forceCpu = false): Promise<void> {
@@ -164,7 +171,8 @@ export class ConductorTracker {
         minTrackingConfidence: 0.32,
       });
     };
-    if (forceCpu) {
+    const isFirefox = /firefox/i.test(navigator.userAgent);
+    if (forceCpu || isFirefox) {
       this.poseLandmarker = await build('CPU');
     } else {
       try {
@@ -174,6 +182,7 @@ export class ConductorTracker {
       }
     }
     this.poseErrors = 0;
+    this.slowPoseGpuFrames = 0;
   }
 
   public async startWebcam(videoEl: HTMLVideoElement): Promise<boolean> {
@@ -190,8 +199,9 @@ export class ConductorTracker {
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 640 },
+          height: { ideal: 360 },
+          frameRate: { ideal: 60 },
           facingMode: 'user',
         },
         audio: false,
@@ -202,6 +212,7 @@ export class ConductorTracker {
       videoEl.playsInline = true;
       videoEl.muted = true;
       await videoEl.play();
+      this.startVideoFramePump(videoEl);
       this.state.cameraActive = true;
 
       await Promise.all([this.loadFaceModel(), this.loadPoseModel()]);
@@ -219,7 +230,42 @@ export class ConductorTracker {
     }
   }
 
+  private startVideoFramePump(videoEl: HTMLVideoElement): void {
+    this.stopVideoFramePump();
+    this.hasNewVideoFrame = true;
+    const vAny = videoEl as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    if (typeof vAny.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        this.hasNewVideoFrame = true;
+        if (this.videoEl === videoEl && this.stream) {
+          this.vfcHandle = vAny.requestVideoFrameCallback!(onFrame);
+        }
+      };
+      this.vfcHandle = vAny.requestVideoFrameCallback(onFrame);
+    }
+  }
+
+  private stopVideoFramePump(): void {
+    if (this.vfcHandle !== null && this.videoEl) {
+      const vAny = this.videoEl as HTMLVideoElement & {
+        cancelVideoFrameCallback?: (handle: number) => void;
+      };
+      if (typeof vAny.cancelVideoFrameCallback === 'function') {
+        try {
+          vAny.cancelVideoFrameCallback(this.vfcHandle);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.vfcHandle = null;
+    this.hasNewVideoFrame = false;
+  }
+
   public stopWebcam(): void {
+    this.stopVideoFramePump();
     if (this.stream) {
       for (const t of this.stream.getTracks()) t.stop();
       this.stream = null;
@@ -255,8 +301,15 @@ export class ConductorTracker {
     }
 
     const vTime = this.videoEl.currentTime;
-    if (vTime !== this.lastVideoTime) {
+    const usesVfc = this.vfcHandle !== null;
+    const shouldInfer = usesVfc
+      ? this.hasNewVideoFrame || nowMs - this.lastInferMs >= 45
+      : vTime !== this.lastVideoTime || nowMs - this.lastInferMs >= 33;
+
+    if (shouldInfer) {
+      this.hasNewVideoFrame = false;
       this.lastVideoTime = vTime;
+      this.lastInferMs = nowMs;
       const ts = Math.max(this.lastTs + 1, Math.floor(nowMs));
       this.lastTs = ts;
 
@@ -265,8 +318,18 @@ export class ConductorTracker {
 
       if (this.frameParity === 0 && this.faceLandmarker) {
         try {
+          const t0 = performance.now();
           const fRes = this.faceLandmarker.detectForVideo(this.videoEl, ts);
+          const faceMs = performance.now() - t0;
           this.faceErrors = 0;
+          if (this.faceDelegate === 'GPU') {
+            if (faceMs > 48) {
+              this.slowFaceGpuFrames += 1;
+              if (this.slowFaceGpuFrames >= 10) void this.loadFaceModel(true);
+            } else {
+              this.slowFaceGpuFrames = Math.max(0, this.slowFaceGpuFrames - 1);
+            }
+          }
           if (fRes.faceLandmarks && fRes.faceLandmarks.length > 0) {
             this.processFaceGaze(fRes.faceLandmarks[0], dt);
           } else {
@@ -282,8 +345,18 @@ export class ConductorTracker {
         }
       } else if (this.poseLandmarker) {
         try {
+          const t0 = performance.now();
           const pRes = this.poseLandmarker.detectForVideo(this.videoEl, ts);
+          const poseMs = performance.now() - t0;
           this.poseErrors = 0;
+          if (this.poseDelegate === 'GPU') {
+            if (poseMs > 48) {
+              this.slowPoseGpuFrames += 1;
+              if (this.slowPoseGpuFrames >= 10) void this.loadPoseModel(true);
+            } else {
+              this.slowPoseGpuFrames = Math.max(0, this.slowPoseGpuFrames - 1);
+            }
+          }
           if (pRes.landmarks && pRes.landmarks.length > 0) {
             this.processConductorArms(pRes.landmarks[0], dt * 2, nowMs, nowSec);
           } else {
