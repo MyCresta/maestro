@@ -5,21 +5,25 @@ import {
   type NormalizedLandmark,
 } from '@mediapipe/tasks-vision';
 import { type BatonPoint, type ConductorState, type FocusTarget } from './types';
+import { PlayerLock, visible } from './playerLock';
 
 export class ConductorTracker {
   private faceLandmarker: FaceLandmarker | null = null;
   private poseLandmarker: PoseLandmarker | null = null;
+  private readonly player = new PlayerLock();
+  private readonly face = new PlayerLock();
   private videoEl: HTMLVideoElement | null = null;
   private stream: MediaStream | null = null;
   private loading = false;
   private lastVideoTime = -1;
-  private lastInferMs = 0;
   private hasNewVideoFrame = false;
   private vfcHandle: number | null = null;
   private slowFaceGpuFrames = 0;
   private slowPoseGpuFrames = 0;
   private lastTs = 0;
   private frameParity = 0;
+  private lastPoseMs = 0;
+  private lastFaceMs = 0;
   private faceErrors = 0;
   private poseErrors = 0;
   private faceDelegate: 'GPU' | 'CPU' = 'GPU';
@@ -126,10 +130,10 @@ export class ConductorTracker {
           delegate,
         },
         runningMode: 'VIDEO',
-        numFaces: 1,
-        minFaceDetectionConfidence: 0.32,
-        minFacePresenceConfidence: 0.32,
-        minTrackingConfidence: 0.30,
+        numFaces: 2,
+        minFaceDetectionConfidence: 0.35,
+        minFacePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
     };
     const isFirefox = /firefox/i.test(navigator.userAgent);
@@ -165,10 +169,10 @@ export class ConductorTracker {
           delegate,
         },
         runningMode: 'VIDEO',
-        numPoses: 1,
+        numPoses: 2,
         minPoseDetectionConfidence: 0.32,
-        minPosePresenceConfidence: 0.32,
-        minTrackingConfidence: 0.32,
+        minPosePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
     };
     const isFirefox = /firefox/i.test(navigator.userAgent);
@@ -190,7 +194,7 @@ export class ConductorTracker {
     this.loading = true;
     this.videoEl = videoEl;
     this.state.error = null;
-    this.state.statusText = 'Requesting 720p webcam & loading Face + Pose AI...';
+    this.state.statusText = 'Requesting webcam & loading Face + Pose AI...';
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -199,9 +203,9 @@ export class ConductorTracker {
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: 640 },
-          height: { ideal: 360 },
-          frameRate: { ideal: 60 },
+          width: { ideal: 960 },
+          height: { ideal: 540 },
+          frameRate: { ideal: 30 },
           facingMode: 'user',
         },
         audio: false,
@@ -212,15 +216,20 @@ export class ConductorTracker {
       videoEl.playsInline = true;
       videoEl.muted = true;
       await videoEl.play();
+
+      // Keep the preview and normalized overlay in the same camera coordinates.
+      videoEl.parentElement!.style.aspectRatio = `${videoEl.videoWidth} / ${videoEl.videoHeight}`;
       this.startVideoFramePump(videoEl);
       this.state.cameraActive = true;
 
-      await Promise.all([this.loadFaceModel(), this.loadPoseModel()]);
+      await this.loadFaceModel();
+      await this.loadPoseModel();
       this.gazeOffset = 0;
       this.manualFocusLock = null;
       this.state.statusText = 'Maestro live! Look left/right at sections & conduct with both hands!';
       return true;
     } catch (err) {
+      this.stopWebcam();
       const msg = err instanceof Error ? err.message : String(err);
       this.state.error = msg;
       this.state.statusText = `Camera unavailable: ${msg}`;
@@ -232,7 +241,11 @@ export class ConductorTracker {
 
   private startVideoFramePump(videoEl: HTMLVideoElement): void {
     this.stopVideoFramePump();
-    this.hasNewVideoFrame = true;
+    this.player.reset();
+    this.face.reset();
+    this.lastVideoTime = -1;
+    this.lastPoseMs = this.lastFaceMs = 0;
+    this.hasNewVideoFrame = false;
     const vAny = videoEl as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
     };
@@ -300,20 +313,24 @@ export class ConductorTracker {
       return this.state;
     }
 
+    if (nowMs - this.lastPoseMs > 250) this.clearHands();
+    if (nowMs - this.lastFaceMs > 250) {
+      this.state.faceDetected = false;
+      this.state.facePreview = null;
+    }
     const vTime = this.videoEl.currentTime;
     const usesVfc = this.vfcHandle !== null;
     const shouldInfer = usesVfc
-      ? this.hasNewVideoFrame || nowMs - this.lastInferMs >= 45
-      : vTime !== this.lastVideoTime || nowMs - this.lastInferMs >= 33;
+      ? this.hasNewVideoFrame
+      : vTime !== this.lastVideoTime;
 
     if (shouldInfer) {
       this.hasNewVideoFrame = false;
       this.lastVideoTime = vTime;
-      this.lastInferMs = nowMs;
       const ts = Math.max(this.lastTs + 1, Math.floor(nowMs));
       this.lastTs = ts;
 
-      // Alternate Face & Pose inference frames (each runs at 15-30 Hz -> super smooth 60 FPS overall!)
+      // Alternate face and pose work, timing each model separately.
       this.frameParity = (this.frameParity + 1) % 2;
 
       if (this.frameParity === 0 && this.faceLandmarker) {
@@ -333,8 +350,11 @@ export class ConductorTracker {
               this.slowFaceGpuFrames = 0;
             }
           }
-          if (fRes.faceLandmarks && fRes.faceLandmarks.length > 0) {
-            this.processFaceGaze(fRes.faceLandmarks[0], dt);
+          const face = this.face.select(fRes.faceLandmarks, nowMs, 'face');
+          if (face) {
+            const faceDt = Math.min(0.15, (nowMs - this.lastFaceMs) / 1000);
+            this.lastFaceMs = nowMs;
+            this.processFaceGaze(face, faceDt);
           } else {
             this.state.faceDetected = false;
             this.state.facePreview = null;
@@ -363,10 +383,13 @@ export class ConductorTracker {
               this.slowPoseGpuFrames = 0;
             }
           }
-          if (pRes.landmarks && pRes.landmarks.length > 0) {
-            this.processConductorArms(pRes.landmarks[0], dt * 2, nowMs, nowSec);
+          const pose = this.player.select(pRes.landmarks, nowMs, 'pose');
+          if (pose) {
+            const poseDt = Math.min(0.15, (nowMs - this.lastPoseMs) / 1000);
+            this.lastPoseMs = nowMs;
+            this.processConductorArms(pose, poseDt, nowMs, nowSec);
           } else {
-            this.state.handsDetected = false;
+            this.clearHands();
           }
         } catch (err) {
           this.poseErrors += 1;
@@ -385,10 +408,10 @@ export class ConductorTracker {
     this.state.focus = this.manualFocusLock ?? this.currentFocus;
     this.state.batonHeight = this.smoothBatonH;
     this.state.batonEnergy = this.smoothEnergy;
-    this.state.batonPos = { x: this.smoothBatonX, y: this.smoothBatonY, visible: this.state.handsDetected };
+    this.state.batonPos = { x: this.smoothBatonX, y: this.smoothBatonY, visible: this.state.batonPos.visible };
     this.state.exprHeight = this.smoothExprH;
     this.state.toneOpenness = this.smoothTone;
-    this.state.exprPos = { x: this.smoothExprX, y: this.smoothExprY, visible: this.state.handsDetected };
+    this.state.exprPos = { x: this.smoothExprX, y: this.smoothExprY, visible: this.state.exprPos.visible };
     this.state.batonTrail = this.batonTrail;
     return this.state;
   }
@@ -490,6 +513,12 @@ export class ConductorTracker {
     this.currentFocus = next;
   }
 
+  private clearHands(): void {
+    this.state.handsDetected = false;
+    this.state.batonPos.visible = false;
+    this.state.exprPos.visible = false;
+  }
+
   private processConductorArms(
     lms: NormalizedLandmark[],
     dt: number,
@@ -513,20 +542,26 @@ export class ConductorTracker {
     const highRefY = shoulderY - shoulderW * 0.95; // raised high overhead
     const spanY = Math.max(0.16, lowRefY - highRefY);
 
-    const rVis = rWr.visibility ?? 0.8;
-    const lVis = lWr.visibility ?? 0.8;
-    this.state.handsDetected = rVis > 0.25 || lVis > 0.25;
+    const hadBaton = this.state.batonPos.visible;
+    this.state.batonPos.visible = visible(rWr);
+    this.state.exprPos.visible = visible(lWr);
+    this.state.handsDetected = this.state.batonPos.visible || this.state.exprPos.visible;
 
     const alpha = 1 - Math.exp(-10 * Math.max(dt, 0.016));
 
     // RIGHT HAND (Baton): Pitch Register (height) + Tempo/Beat Impulse (motion energy)
-    if (rVis > 0.25) {
-      const tipX = (rIdx?.visibility ?? 0) > 0.25 ? rIdx.x : rWr.x;
-      const tipY = (rIdx?.visibility ?? 0) > 0.25 ? rIdx.y : rWr.y;
+    if (this.state.batonPos.visible) {
+      const tipX = visible(rIdx) ? rIdx.x : rWr.x;
+      const tipY = visible(rIdx) ? rIdx.y : rWr.y;
       const bx = clamp(1 - tipX, 0.02, 0.98);
       const by = clamp(tipY, 0.04, 0.96);
       const bHeight = clamp((lowRefY - tipY) / spanY, 0, 1);
 
+      if (!hadBaton) {
+        this.smoothBatonX = bx;
+        this.smoothBatonY = by;
+        this.batonTrail = [];
+      }
       this.prevBatonX = this.smoothBatonX;
       this.prevBatonY = this.smoothBatonY;
       this.smoothBatonX += (bx - this.smoothBatonX) * alpha;
@@ -552,9 +587,9 @@ export class ConductorTracker {
     }
 
     // LEFT HAND (Expression): Dynamics / Volume (height) + Tone Brightness (horizontal openness!)
-    if (lVis > 0.25) {
-      const tipX = (lIdx?.visibility ?? 0) > 0.25 ? lIdx.x : lWr.x;
-      const tipY = (lIdx?.visibility ?? 0) > 0.25 ? lIdx.y : lWr.y;
+    if (this.state.exprPos.visible) {
+      const tipX = visible(lIdx) ? lIdx.x : lWr.x;
+      const tipY = visible(lIdx) ? lIdx.y : lWr.y;
       const ex = clamp(1 - tipX, 0.02, 0.98);
       const ey = clamp(tipY, 0.04, 0.96);
       const eHeight = clamp((lowRefY - tipY) / spanY, 0, 1);
