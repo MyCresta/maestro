@@ -323,11 +323,14 @@ export class ConductorTracker {
           const faceMs = performance.now() - t0;
           this.faceErrors = 0;
           if (this.faceDelegate === 'GPU') {
-            if (faceMs > 48) {
+            if (faceMs > 140) {
               this.slowFaceGpuFrames += 1;
-              if (this.slowFaceGpuFrames >= 10) void this.loadFaceModel(true);
+              if (this.slowFaceGpuFrames >= 25) {
+                this.slowFaceGpuFrames = 0;
+                void this.loadFaceModel(true);
+              }
             } else {
-              this.slowFaceGpuFrames = Math.max(0, this.slowFaceGpuFrames - 1);
+              this.slowFaceGpuFrames = 0;
             }
           }
           if (fRes.faceLandmarks && fRes.faceLandmarks.length > 0) {
@@ -350,11 +353,14 @@ export class ConductorTracker {
           const poseMs = performance.now() - t0;
           this.poseErrors = 0;
           if (this.poseDelegate === 'GPU') {
-            if (poseMs > 48) {
+            if (poseMs > 140) {
               this.slowPoseGpuFrames += 1;
-              if (this.slowPoseGpuFrames >= 10) void this.loadPoseModel(true);
+              if (this.slowPoseGpuFrames >= 25) {
+                this.slowPoseGpuFrames = 0;
+                void this.loadPoseModel(true);
+              }
             } else {
-              this.slowPoseGpuFrames = Math.max(0, this.slowPoseGpuFrames - 1);
+              this.slowPoseGpuFrames = 0;
             }
           }
           if (pRes.landmarks && pRes.landmarks.length > 0) {
