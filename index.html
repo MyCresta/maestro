@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MAESTRO! — Gaze &amp; Hand Webcam Symphony Conductor</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Grand Golden Symphony Stage Canvas -->
+      <canvas id="stage-canvas"></canvas>
+
+      <!-- Top Concert Controls Bar -->
+      <header class="top-bar">
+        <div class="brand">
+          <span class="brand-title">🎼 MAESTRO!</span>
+          <span class="brand-sub">Gaze-Focused Symphony Conductor</span>
+        </div>
+
+        <div class="piece-pills" id="piece-toggle">
+          <button data-piece="cinema" class="piece-btn active">✨ Epic Cinema</button>
+          <button data-piece="pastoral" class="piece-btn">🌅 Pastoral</button>
+          <button data-piece="nocturne" class="piece-btn">🌙 Nocturne</button>
+        </div>
+
+        <div class="top-actions">
+          <button id="btn-play" class="pill-btn gold-btn">▶ Begin Symphony</button>
+          <button id="btn-cam" class="pill-btn primary">📷 Camera: Off</button>
+          <button id="btn-recenter" class="pill-btn hidden" title="Recenter neutral gaze straight ahead">🎯 Recenter</button>
+          <button id="btn-reset-mix" class="icon-btn" title="Balance all 4 sections">⚖️</button>
+          <button id="btn-mute" class="icon-btn" title="Mute / Unmute Audio">🔊</button>
+        </div>
+      </header>
+
+      <!-- Bottom-Left Quick Conductor Legend & Clickable Section Lock -->
+      <aside class="guide-card">
+        <div class="guide-title">CONDUCTING GUIDE</div>
+        <div class="guide-lines">
+          <span><strong>👀 Look Left / Right / Center:</strong> Focus Strings, Winds, Tutti, Perc, or Brass</span>
+          <span><strong>🪄 Right Hand (Baton):</strong> Height = Pitch • Wave = Tempo &amp; Accents</span>
+          <span><strong>✋ Left Hand:</strong> Height = Volume • Arm Openness = Tone Brightness</span>
+        </div>
+        <div class="focus-dock" id="focus-dock">
+          <button data-focus="auto" class="focus-chip active" title="Follow your gaze/head direction automatically">👀 Auto Gaze</button>
+          <button data-focus="strings" class="focus-chip">🎻</button>
+          <button data-focus="woodwinds" class="focus-chip">🪈</button>
+          <button data-focus="tutti" class="focus-chip">🎼 All</button>
+          <button data-focus="percussion" class="focus-chip">🥁</button>
+          <button data-focus="brass" class="focus-chip">🎺</button>
+        </div>
+      </aside>
+
+      <!-- Bottom-Right Live Gaze & Conductor PiP -->
+      <div class="pip-panel">
+        <div class="pip-header">
+          <span id="pip-dot" class="status-dot"></span>
+          <span>MAESTRO SENSOR</span>
+          <span id="focus-badge" class="focus-badge">TUTTI</span>
+        </div>
+        <div class="pip-video-wrap">
+          <video id="webcam-video" autoplay playsinline muted></video>
+          <canvas id="sensor-canvas" width="280" height="210"></canvas>
+          <div id="pip-placeholder" class="pip-placeholder">
+            <span>Move mouse across sections &amp; drag up/down<br />or turn Camera ON above!</span>
+          </div>
+        </div>
+        <div id="pip-status" class="pip-status">Click "Begin Symphony" to hear the orchestra!</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
